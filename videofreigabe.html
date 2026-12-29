@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Video-Freigabe</title>
 <meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
 <style>
   :root{
     --bg: #FFFFFF;
@@ -141,23 +142,8 @@
         <div class="slogan">über 100 Johr joot</div>
       </div>
     </div>
-    <span class="config-toggle" onclick="toggleConfig()">NocoDB-Verbindung</span>
   </div>
-  <div class="config-box" id="configBox">
-    <label>n8n-Webhook: Aufträge auflisten (GET)</label>
-    <input type="text" id="cfgN8nList" placeholder="https://n8n.malerbetrieb-baessgen.de/webhook/freigabe-liste">
-    <label>n8n-Webhook: Auftrag anlegen (POST)</label>
-    <input type="text" id="cfgN8nCreate" placeholder="https://n8n.malerbetrieb-baessgen.de/webhook/freigabe-anlegen">
-    <label>n8n-Webhook: Auftrag abrufen per Code (GET)</label>
-    <input type="text" id="cfgN8nGet" placeholder="https://n8n.malerbetrieb-baessgen.de/webhook/freigabe-abrufen">
-    <label>n8n-Webhook: Abnahme bestätigen (POST)</label>
-    <input type="text" id="cfgN8nPost" placeholder="https://n8n.malerbetrieb-baessgen.de/webhook/freigabe-bestaetigen">
-    <label>n8n-Webhook: Baustellen auflisten (GET)</label>
-    <input type="text" id="cfgN8nBaustellen" placeholder="https://n8n.ichbindeinmaler.de/webhook/baustellen-liste">
-    <button class="btn-ghost" style="margin-top:8px;" onclick="saveConfig()">Verbindung speichern</button>
-    <div class="hint">Der Browser spricht nie direkt mit NocoDB — weder als Mitarbeiter noch als Kunde. Alles läuft über diese vier n8n-Webhooks, der NocoDB-Token liegt nur in n8n. Ohne Adressen läuft das Tool im Demo-Modus mit einem Beispiel-Auftrag.</div>
-  </div>
-  <div class="tabs">
+  <div class="tabs" id="reiter" style="display:none;">
     <div class="tab active" id="tabMitarbeiter" onclick="switchTab('mitarbeiter')">Mitarbeiter</div>
     <div class="tab" id="tabKunde" onclick="switchTab('kunde')">Kunden-Ansicht</div>
   </div>
@@ -166,7 +152,7 @@
 <main>
 
   <!-- MITARBEITER VIEW -->
-  <div id="viewMitarbeiter">
+  <div id="viewMitarbeiter" style="display:none;">
     <div class="card">
       <h2>Neuen Auftrag anlegen</h2>
       <label>Baustelle (aus NocoDB, füllt Kunde/Adresse automatisch)</label>
@@ -205,17 +191,6 @@
       <div id="recList"><div class="empty">Lädt…</div></div>
     </div>
 
-    <div class="card">
-      <h2 style="color:var(--ink-soft);">Aufbau dahinter</h2>
-      <div class="hint mono" style="line-height:1.6;">
-        NocoDB-Tabelle "freigaben":<br>
-        kunde (Text) · adresse (Text) · video_url (Text)<br>
-        status (Single Select: Offen / Zusatzauftrag beauftragt / Zusatzauftrag bestätigt / Erledigt)<br>
-        positionen (Long Text, JSON) · bestaetigt_am (Date & Time)<br>
-        code (Text) · telefon (Text) · email (Email)
-      </div>
-      <div class="hint">Der Browser spricht nie direkt mit NocoDB, auch nicht als Mitarbeiter — alles läuft über die vier n8n-Webhooks oben. Für automatischen SMS-Versand: im n8n-Workflow "Auftrag anlegen" am Ende einen SMS-Gateway-Node (z.B. seven.io) ergänzen.</div>
-    </div>
   </div>
 
   <!-- KUNDEN VIEW -->
@@ -228,18 +203,15 @@
 <div class="toast" id="toast"></div>
 
 <script>
+// Alles läuft über einen n8n-Ablauf. Mitarbeiter weisen sich mit ihrem persönlichen Code aus,
+// Kunden kommen nur mit dem Code aus ihrem Link an ihren einen Auftrag.
+const FREIGABE_URL = 'https://n8n.ichbindeinmaler.de/webhook/freigabe';
+const START_URL = 'https://baustelle.ichbindeinmaler.de/';
+// Fremder Text (Datenbank, Eingaben) wird immer als Text gezeigt, nie als HTML ausgeführt
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
 // ---------- State ----------
-let config = {
-  n8nListUrl: 'https://n8n.ichbindeinmaler.de/webhook/freigabe-liste',
-  n8nCreateUrl: 'https://n8n.ichbindeinmaler.de/webhook/freigabe-anlegen',
-  n8nGetUrl: 'https://n8n.ichbindeinmaler.de/webhook/freigabe-abrufen',
-  n8nPostUrl: 'https://n8n.ichbindeinmaler.de/webhook/freigabe-bestaetigen',
-  n8nBaustellenUrl: 'https://n8n.ichbindeinmaler.de/webhook/baustellen-liste',
-};
 let baustellenListe = [];
-let demoMode = !(config.n8nListUrl && config.n8nCreateUrl);
-let demoModeIntern = !(config.n8nListUrl && config.n8nCreateUrl);
-let demoModeExtern = !(config.n8nGetUrl && config.n8nPostUrl);
 let records = [];
 let posCounter = 0;
 let currentPositions = [];
@@ -247,40 +219,6 @@ let currentRecordId = null;
 let currentTab = 'mitarbeiter';
 let activeRecord = null;   // aktuell in der Kunden-Ansicht angezeigter Auftrag
 let activeMode = 'internal'; // 'internal' = Vorschau durch Mitarbeiter, 'external' = echter Kunden-Link per Code
-
-const demoRecord = {
-  Id: 1,
-  Code: 'demo123456',
-  Kunde: 'Familie Hoffmann',
-  Adresse: 'Lindenweg 4, Hennef',
-  VideoURL: '',
-  Status: 'Offen',
-  Positionen: JSON.stringify([
-    { id:1, art:'grund', beschreibung:'Wohnzimmer Decke & Wände gestrichen (RAL 9010)', preis:0, status:'erledigt' },
-    { id:2, art:'grund', beschreibung:'Fensterlaibungen gespachtelt & grundiert', preis:0, status:'erledigt' },
-    { id:3, art:'zusatz', beschreibung:'Ecke Flur: Riss spachteln & nachstreichen', preis:85, status:'offen' },
-    { id:4, art:'zusatz', beschreibung:'Heizkörper mitstreichen (nicht im Ursprungsauftrag)', preis:60, status:'offen' }
-  ]),
-  Bestaetigt: null
-};
-
-// ---------- Config ----------
-function toggleConfig(){
-  document.getElementById('configBox').classList.toggle('open');
-}
-function saveConfig(){
-  config.n8nListUrl = document.getElementById('cfgN8nList').value.trim();
-  config.n8nCreateUrl = document.getElementById('cfgN8nCreate').value.trim();
-  config.n8nGetUrl = document.getElementById('cfgN8nGet').value.trim();
-  config.n8nPostUrl = document.getElementById('cfgN8nPost').value.trim();
-  config.n8nBaustellenUrl = document.getElementById('cfgN8nBaustellen').value.trim();
-  demoModeIntern = !(config.n8nListUrl && config.n8nCreateUrl);
-  demoModeExtern = !(config.n8nGetUrl && config.n8nPostUrl);
-  demoMode = demoModeIntern; // für Rückwärtskompatibilität in ein paar Stellen unten
-  showToast(demoModeIntern ? 'Mitarbeiter-Seite: Demo-Modus' : 'Mitarbeiter-Seite: mit n8n verbunden');
-  loadRecords();
-  loadBaustellen();
-}
 
 // Übersetzung: echte NocoDB-Feldnamen -> Tool-interne Feldnamen (die n8n-Workflows
 // schicken die rohe NocoDB-Antwort durch, kein Umbenennen in n8n nötig)
@@ -299,73 +237,48 @@ function fromNoco(rec){
   };
 }
 
-// Alle vier Aufrufe laufen ausschließlich über n8n — der Browser kennt NocoDB nicht.
-async function n8nList(){
-  const res = await fetch(config.n8nListUrl);
-  if(!res.ok) throw new Error('Liste konnte nicht geladen werden (n8n ' + res.status + ')');
-  const data = await res.json();
-  return (data.list || []).map(fromNoco);
-}
-async function n8nCreate(rec){
-  const toNoco = {
-    kunde: rec.Kunde,
-    adresse: rec.Adresse,
-    video_url: rec.VideoURL,
-    telefon: rec.Telefon,
-    email: rec.Email,
-    code: rec.Code,
-    status: rec.Status,
-    positionen: rec.Positionen,
-  };
-  const res = await fetch(config.n8nCreateUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(toNoco)
-  });
-  if(!res.ok) throw new Error('Anlegen fehlgeschlagen (n8n ' + res.status + ')');
-  return res.json();
-}
-async function workerGetAuftrag(code){
-  const res = await fetch(`${config.n8nGetUrl}?code=${encodeURIComponent(code)}`);
-  if(!res.ok) throw new Error('Auftrag nicht gefunden (n8n ' + res.status + ')');
-  const data = await res.json();
-  const rec = data.list && data.list[0];
-  if(!rec) throw new Error('Kein Auftrag mit diesem Code gefunden');
-  return fromNoco(rec);
-}
-async function workerBestaetigen(code, positionen, status){
-  const res = await fetch(config.n8nPostUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, positionen, status })
-  });
-  if(!res.ok) throw new Error('Bestätigung fehlgeschlagen (n8n ' + res.status + ')');
-  return res.json();
+const FEHLER = {
+  kein_zugang: 'Dein Zugang fehlt oder ist für die Videofreigabe nicht freigeschaltet.',
+  nicht_gefunden: 'Dieser Link ist nicht gültig. Bitte melden Sie sich kurz bei uns.',
+  schon_beantwortet: 'Zu diesem Auftrag liegt schon eine Rückmeldung vor.',
+  video_link_ungueltig: 'Der Video-Link muss mit https:// beginnen.',
+  status_passt_nicht: 'Der Kunde hat hier noch nichts beauftragt. Bitte die Seite neu laden.'
+};
+function zugangscode(){ try{ return localStorage.getItem('mb_token') || ''; }catch(e){ return ''; } }
+
+async function ruf(aktion, daten, alsKunde){
+  const body = Object.assign({}, daten, { aktion });
+  if(!alsKunde) body.token = zugangscode();
+  let res, antwort = {};
+  try{
+    res = await fetch(FREIGABE_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+  }catch(e){ throw new Error('Der Server ist gerade nicht erreichbar. Bitte später noch einmal versuchen.'); }
+  try{ antwort = await res.json(); }catch(e){}
+  if(!res.ok || !antwort.ok){
+    const f = new Error(antwort.text || FEHLER[antwort.fehler] || 'Das hat nicht geklappt. Bitte später noch einmal versuchen.');
+    f.keinZugang = res.status === 401 || res.status === 403;
+    throw f;
+  }
+  return antwort;
 }
 
+// Langer Zufallscode: Der Link ist der einzige Schlüssel des Kunden, er darf nicht zu erraten sein
 function genCode(){
-  if(crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g,'').slice(0,14);
-  return (Math.random().toString(36) + Date.now().toString(36)).replace(/[^a-z0-9]/g,'').slice(0,14);
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 // ---------- Baustellen-Dropdown ----------
 async function loadBaustellen(){
-  if(!config.n8nBaustellenUrl) return;
   try{
-    const res = await fetch(config.n8nBaustellenUrl);
-    if(!res.ok) throw new Error('Baustellen-Liste fehlgeschlagen (n8n ' + res.status + ')');
-    const data = await res.json();
-    baustellenListe = data.list || [];
+    baustellenListe = (await ruf('baustellen_laden')).list || [];
     renderBaustellenSelect();
-  } catch(e){
-    showToast(e.message);
-  }
+  } catch(e){ if(!e.keinZugang) showToast(e.message); }
 }
 function renderBaustellenSelect(){
   const el = document.getElementById('fBaustelleSelect');
   if(!el) return;
   el.innerHTML = '<option value="">— manuell eintragen —</option>' +
-    baustellenListe.map((b, i) => `<option value="${i}">${b.bezeichnung || 'ohne Namen'} · ${b.ort || ''}</option>`).join('');
+    baustellenListe.map((b, i) => `<option value="${i}">${esc(b.bezeichnung || 'ohne Namen')} · ${esc(b.ort || '')}</option>`).join('');
 }
 function fillFromBaustelle(sel){
   const idx = sel.value;
@@ -405,7 +318,7 @@ function renderPosList(){
           </select>
           <input type="number" placeholder="€" value="${p.preis||''}" onchange="updatePos(${p.id},'preis',this.value)">
         </div>
-        <textarea placeholder="Beschreibung..." onchange="updatePos(${p.id},'beschreibung',this.value)">${p.beschreibung}</textarea>
+        <textarea placeholder="Beschreibung..." onchange="updatePos(${p.id},'beschreibung',this.value)">${esc(p.beschreibung)}</textarea>
       </div>
       <button class="btn-ghost btn-sm" onclick="removePosRow(${p.id})">✕</button>
     </div>
@@ -422,27 +335,10 @@ async function createAuftrag(){
   const email = document.getElementById('fEmail').value.trim();
   if(!kunde){ showToast('Bitte Kundennamen eintragen'); return; }
 
-  const payload = {
-    Kunde: kunde,
-    Adresse: adresse,
-    VideoURL: video,
-    Telefon: telefon,
-    Email: email,
-    Code: genCode(),
-    Status: 'Offen',
-    Positionen: JSON.stringify(currentPositions)
-  };
-
   try{
-    if(demoMode){
-      payload.Id = records.length ? Math.max(...records.map(r=>r.Id))+1 : 2;
-      records.unshift(payload);
-      showToast('Auftrag angelegt (Demo-Modus, nicht gespeichert)');
-    } else {
-      await n8nCreate(payload);
-      showToast('Auftrag gespeichert');
-      await loadRecords();
-    }
+    await ruf('freigabe_anlegen', { kunde, adresse, video_url: video, telefon, email, code: genCode(), positionen: currentPositions });
+    showToast('Auftrag gespeichert');
+    await loadRecords();
     document.getElementById('fKunde').value='';
     document.getElementById('fAdresse').value='';
     document.getElementById('fVideo').value='';
@@ -459,16 +355,20 @@ async function createAuftrag(){
 // ---------- Load & list records ----------
 async function loadRecords(){
   try{
-    if(demoMode){
-      records = records.length ? records : [demoRecord];
-    } else {
-      records = await n8nList();
-    }
+    records = ((await ruf('freigaben_laden')).list || []).map(fromNoco);
+    renderRecList();
   } catch(e){
-    showToast(e.message);
-    records = records.length ? records : [demoRecord];
+    if(e.keinZugang) return keinZugang(e.message);
+    document.getElementById('recList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
-  renderRecList();
+}
+
+function keinZugang(text){
+  document.getElementById('reiter').style.display = 'none';
+  document.getElementById('viewMitarbeiter').style.display = 'none';
+  document.getElementById('viewKunde').style.display = 'block';
+  document.getElementById('kundeContent').innerHTML =
+    `<div class="empty" id="zugangHinweis">${esc(text)}<br>Öffne die Videofreigabe über die Kachel auf deiner <a href="${START_URL}" style="color:var(--blue);">Startseite</a>.<br><br>Sie sind Kunde? Dann öffnen Sie bitte den Link aus unserer Nachricht.</div>`;
 }
 
 function renderRecList(){
@@ -477,41 +377,40 @@ function renderRecList(){
   el.innerHTML = records.map(r => `
     <div class="rec-card">
       <div>
-        <div class="name">${r.Kunde}</div>
-        <div class="meta">${r.Adresse||''}</div>
+        <div class="name">${esc(r.Kunde)}</div>
+        <div class="meta">${esc(r.Adresse)}</div>
       </div>
       <div style="text-align:right;">
-        <div class="status-chip ${r.Status.replace(/\s/g,'-')}">${r.Status}</div><br>
-        <button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="openAsKunde(${r.Id})">Als Kunde öffnen →</button><br>
-        ${r.Telefon ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="copyKundeLink('${r.Code}')">SMS-Link kopieren</button>` : ''}
-        ${r.Email ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="mailKundeLink('${r.Code}')">Mail öffnen</button>` : ''}
-        ${(!r.Telefon && !r.Email) ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="copyKundeLink('${r.Code}')">Link kopieren</button>` : ''}
-        ${r.Status === 'Zusatzauftrag beauftragt' ? `<button class="btn-approve btn-sm" style="margin-top:6px;" onclick="bestaetigeZusatzauftrag('${r.Code}')">Auftrag bestätigen</button>` : ''}
+        <div class="status-chip ${esc(String(r.Status||'Offen').replace(/\s/g,'-'))}">${esc(r.Status||'Offen')}</div><br>
+        <button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="openAsKunde(${Number(r.Id)||0})">Als Kunde öffnen →</button><br>
+        ${r.Telefon ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="copyKundeLink(${Number(r.Id)||0})">SMS-Link kopieren</button>` : ''}
+        ${r.Email ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="mailKundeLink(${Number(r.Id)||0})">Mail öffnen</button>` : ''}
+        ${(!r.Telefon && !r.Email) ? `<button class="btn-ghost btn-sm" style="margin-top:6px;" onclick="copyKundeLink(${Number(r.Id)||0})">Link kopieren</button>` : ''}
+        ${r.Status === 'Zusatzauftrag beauftragt' ? `<button class="btn-approve btn-sm" style="margin-top:6px;" onclick="bestaetigeZusatzauftrag(${Number(r.Id)||0})">Auftrag bestätigen</button>` : ''}
       </div>
     </div>
   `).join('');
 }
 
-async function bestaetigeZusatzauftrag(code){
-  const rec = records.find(r => r.Code === code);
+async function bestaetigeZusatzauftrag(id){
+  const rec = records.find(r => Number(r.Id) === id);
   if(!rec) return;
   try{
-    if(demoModeExtern){
-      rec.Status = 'Zusatzauftrag bestätigt';
-      showToast('Auftrag bestätigt (Demo-Modus)');
-    } else {
-      await workerBestaetigen(code, JSON.parse(rec.Positionen || '[]'), 'Zusatzauftrag bestätigt');
-      rec.Status = 'Zusatzauftrag bestätigt';
-      showToast('Auftrag bestätigt — Kunde kann informiert werden');
-    }
+    rec.Status = (await ruf('freigabe_bestaetigen', { Id: id })).status;
+    showToast('Auftrag bestätigt — Kunde kann informiert werden');
   } catch(e){ showToast(e.message); }
   renderRecList();
+}
+
+function leseposten(rec){
+  let l; try{ l = JSON.parse(rec.Positionen || '[]'); }catch(e){ l = []; }
+  return (Array.isArray(l) ? l : []).map(p => ({ ...p, id: Number(p.id) || 0, preis: Number(p.preis) || 0 }));
 }
 
 // ---------- Kunden view ----------
 function openAsKunde(id){
   activeMode = 'internal';
-  activeRecord = records.find(r => r.Id === id);
+  activeRecord = records.find(r => Number(r.Id) === id);
   switchTab('kunde');
 }
 
@@ -529,17 +428,18 @@ function renderKundeView(){
   const rec = activeRecord || records[0];
   if(!rec){ el.innerHTML = '<div class="empty">Kein Auftrag ausgewählt. Im Reiter „Mitarbeiter" einen Auftrag anlegen oder öffnen.</div>'; return; }
 
-  const positions = JSON.parse(rec.Positionen || '[]');
+  const positions = leseposten(rec);
   const grund = positions.filter(p => p.art === 'grund');
   const zusatz = positions.filter(p => p.art === 'zusatz');
-  const done = ['Erledigt', 'Zusatzauftrag beauftragt', 'Zusatzauftrag bestätigt'].includes(rec.Status);
+  const vorschau = activeMode !== 'external';   // Mitarbeiter schauen nur, antworten kann der Kunde
+  const done = vorschau || ['Erledigt', 'Zusatzauftrag beauftragt', 'Zusatzauftrag bestätigt'].includes(rec.Status);
 
   el.innerHTML = `
     <div class="card">
-      <div class="eyebrow" style="margin-bottom:4px;">${rec.Kunde}</div>
+      <div class="eyebrow" style="margin-bottom:4px;">${esc(rec.Kunde)}</div>
       <div class="video-wrap">
         ${ rec.VideoURL
-          ? `<video controls src="${rec.VideoURL}"></video>`
+          ? `<video controls src="${esc(rec.VideoURL)}"></video>`
           : `<div class="video-fallback">Kein Video hinterlegt.<br>In der echten Version erscheint hier das Baustellen-Video.</div>` }
       </div>
     </div>
@@ -550,7 +450,7 @@ function renderKundeView(){
         <div class="item">
           <div class="swatch grund"></div>
           <div class="body">
-            <div class="desc">${p.beschreibung}</div>
+            <div class="desc">${esc(p.beschreibung)}</div>
             <div class="price">im Auftrag enthalten</div>
           </div>
         </div>
@@ -564,7 +464,7 @@ function renderKundeView(){
         <div class="item">
           <div class="swatch zusatz"></div>
           <div class="body">
-            <div class="desc">${p.beschreibung}</div>
+            <div class="desc">${esc(p.beschreibung)}</div>
             <div class="price">${p.preis ? p.preis.toFixed(2)+' €' : 'Preis auf Anfrage'}</div>
             <div class="zusatz-actions">
               <button class="btn-approve ${p.status==='freigegeben'?'picked':''}" onclick="setPosStatus(${p.id},'freigegeben')" ${done?'disabled':''}>Freigeben</button>
@@ -577,7 +477,7 @@ function renderKundeView(){
 
     ${(() => {
       const hatZusatz = zusatz.some(p => p.status === 'freigegeben');
-      const label = done ? 'Bereits gesendet' : (hatZusatz ? 'Zusatzauftrag beauftragen' : 'Rückmeldung senden');
+      const label = vorschau ? 'Vorschau, hier antwortet der Kunde' : done ? 'Bereits gesendet' : (hatZusatz ? 'Zusatzauftrag beauftragen' : 'Rückmeldung senden');
       const hinweis = hatZusatz
         ? 'Mit dem Absenden beauftragen Sie die oben freigegebenen Zusatzarbeiten. Wir bestätigen Ihnen den Auftrag im Anschluss.'
         : 'Diese Rückmeldung bestätigt, dass Sie das Video gesehen haben. Sie ersetzt keine förmliche Bauabnahme.';
@@ -585,9 +485,9 @@ function renderKundeView(){
     <button class="abnahme-btn" id="abnahmeBtn" onclick="confirmAbnahme()" ${done?'disabled':''}>${label}</button>
     <div class="hint" style="text-align:center; margin-top:6px;">${hinweis}</div>`;
     })()}
-    <div class="stamp ${done?'show':''}" id="stamp">
-      ${rec.Status === 'Zusatzauftrag beauftragt' ? 'Auftrag übermittelt' : 'Rückmeldung erhalten'}
-      <span class="ts">${rec.Bestaetigt ? new Date(rec.Bestaetigt).toLocaleString('de-DE') : ''}</span>
+    <div class="stamp ${done && rec.Status !== 'Offen'?'show':''}" id="stamp">
+      ${['Zusatzauftrag beauftragt','Zusatzauftrag bestätigt'].includes(rec.Status) ? 'Auftrag übermittelt' : 'Rückmeldung erhalten'}
+      <span class="ts">${esc(rec.Bestaetigt ? new Date(rec.Bestaetigt).toLocaleString('de-DE') : '')}</span>
     </div>
   `;
   window._kPositions = positions;
@@ -602,23 +502,15 @@ function setPosStatus(id, status){
 }
 
 async function confirmAbnahme(){
-  const rec = activeRecord;
-  const positionen = window._kPositions;
-  const hatZusatz = positionen.some(p => p.art === 'zusatz' && p.status === 'freigegeben');
-  const neuerStatus = hatZusatz ? 'Zusatzauftrag beauftragt' : 'Erledigt';
+  const rec = activeRecord, btn = document.getElementById('abnahmeBtn');
+  if(activeMode !== 'external' || btn.disabled) return;
+  btn.disabled = true;
   try{
-    if(demoModeExtern){
-      rec.Status = neuerStatus;
-      rec.Bestaetigt = new Date().toISOString();
-      showToast('Rückmeldung gesendet (Demo-Modus)');
-    } else {
-      await workerBestaetigen(rec.Code, positionen, neuerStatus);
-      rec.Status = neuerStatus;
-      rec.Bestaetigt = new Date().toISOString();
-      showToast(hatZusatz ? 'Zusatzauftrag übermittelt — vielen Dank' : 'Rückmeldung gespeichert — vielen Dank');
-    }
+    // Es gehen nur die Entscheidungen raus. Preise und Texte bestimmt der Server.
+    const antwort = await ruf('kunde_rueckmeldung', { code: rec.Code, entscheidungen: window._kPositions.filter(p => p.art === 'zusatz').map(p => ({ id: p.id, status: p.status })) }, true);
+    activeRecord = { ...fromNoco(antwort.auftrag), Code: rec.Code };
+    showToast(activeRecord.Status === 'Zusatzauftrag beauftragt' ? 'Zusatzauftrag übermittelt — vielen Dank' : 'Rückmeldung gespeichert — vielen Dank');
   } catch(e){ showToast(e.message); }
-  renderRecList();
   renderKundeView();
 }
 
@@ -630,16 +522,20 @@ function showToast(msg){
   window._toastTimer = setTimeout(()=>t.classList.remove('show'), 3200);
 }
 
-function mailKundeLink(code){
-  const rec = records.find(r => r.Code === code);
-  const url = `${location.origin}${location.pathname}?code=${code}`;
-  const subject = encodeURIComponent(`Ihre Baustellen-Freigabe — Malerbetrieb Bäßgen`);
-  const body = encodeURIComponent(`Guten Tag ${rec.Kunde},\n\nbitte werfen Sie kurz einen Blick auf das Video Ihrer Baustelle und geben Sie uns über diesen Link kurz Rückmeldung:\n${url}\n\nViele Grüße\nMalerbetrieb Bäßgen`);
-  window.location.href = `mailto:${rec.Email}?subject=${subject}&body=${body}`;
+function kundenLink(rec){ return `${location.origin}${location.pathname}?code=${encodeURIComponent(rec.Code || '')}`; }
+
+function mailKundeLink(id){
+  const rec = records.find(r => Number(r.Id) === id);
+  if(!rec) return;
+  const subject = encodeURIComponent('Ihre Baustellen-Freigabe — Malerbetrieb Bäßgen');
+  const body = encodeURIComponent(`Guten Tag ${rec.Kunde},\n\nbitte werfen Sie kurz einen Blick auf das Video Ihrer Baustelle und geben Sie uns über diesen Link kurz Rückmeldung:\n${kundenLink(rec)}\n\nViele Grüße\nMalerbetrieb Bäßgen`);
+  window.location.href = `mailto:${encodeURIComponent(rec.Email || '').replace('%40', '@')}?subject=${subject}&body=${body}`;
 }
 
-function copyKundeLink(code){
-  const url = `${location.origin}${location.pathname}?code=${code}`;
+function copyKundeLink(id){
+  const rec = records.find(r => Number(r.Id) === id);
+  if(!rec) return;
+  const url = kundenLink(rec);
   navigator.clipboard.writeText(url).then(()=>{
     showToast('Link kopiert — per SMS/WhatsApp an den Kunden schicken');
   }).catch(()=>{
@@ -652,26 +548,28 @@ const urlParams = new URLSearchParams(location.search);
 const linkedCode = urlParams.get('code');
 
 if(linkedCode){
-  // Echter Kunden-Link: läuft über n8n, nie direkt über NocoDB
+  // Echter Kunden-Link: zeigt nur diesen einen Auftrag, ohne Mitarbeiter-Ansicht
   activeMode = 'external';
-  document.getElementById('tabMitarbeiter').style.display = 'none';
-  document.getElementById('configBox').classList.remove('open');
-  document.querySelector('.config-toggle').style.display = 'none';
-  workerGetAuftrag(linkedCode)
-    .then(rec => { activeRecord = { ...rec, Code: linkedCode }; switchTab('kunde'); })
-    .catch(e => {
-      document.getElementById('kundeContent').innerHTML =
-        `<div class="empty">${e.message}<br>Falls du das gerade als Mitarbeiter testest: erst n8n-Webhook-Adressen oben eintragen.</div>`;
-      switchTab('kunde');
-    });
+  document.getElementById('viewKunde').style.display = 'block';
+  document.getElementById('kundeContent').innerHTML = '<div class="empty">Lädt…</div>';
+  ruf('kunde_abrufen', { code: linkedCode }, true)
+    .then(a => { activeRecord = { ...fromNoco(a.auftrag), Code: linkedCode }; switchTab('kunde'); })
+    .catch(e => { document.getElementById('kundeContent').innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
 } else {
-  document.getElementById('cfgN8nList').value = config.n8nListUrl;
-  document.getElementById('cfgN8nCreate').value = config.n8nCreateUrl;
-  document.getElementById('cfgN8nGet').value = config.n8nGetUrl;
-  document.getElementById('cfgN8nPost').value = config.n8nPostUrl;
-  document.getElementById('cfgN8nBaustellen').value = config.n8nBaustellenUrl;
-  loadRecords();
-  loadBaustellen();
+  // Kommt der Code über die Kachel mit, merkt die Seite ihn sich und nimmt ihn sofort aus der Adresse
+  const m = urlParams.get('m');
+  if(m){
+    try{ localStorage.setItem('mb_token', m); }catch(e){}
+    urlParams.delete('m');
+    history.replaceState(null, '', location.pathname + (urlParams.toString() ? '?' + urlParams : '') + location.hash);
+  }
+  if(!zugangscode()) keinZugang('Hier fehlt dein Zugang.');
+  else {
+    document.getElementById('reiter').style.display = '';
+    document.getElementById('viewMitarbeiter').style.display = 'block';
+    loadRecords();
+    loadBaustellen();
+  }
 }
 
 </script>
